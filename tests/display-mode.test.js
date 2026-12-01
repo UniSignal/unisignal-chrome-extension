@@ -7,6 +7,7 @@ const vm = require("node:vm");
 const source = fs.readFileSync(path.join(__dirname, "../content-script.js"), "utf8");
 const siteConfig = source.slice(source.indexOf("const FLOATING_SITE"), source.indexOf("const TARGET_ROOT_SELECTOR"));
 const setter = source.slice(source.indexOf("function setDisplayMode("), source.indexOf("function makeDisplayControlInteractive("));
+const renderActiveMode = source.slice(source.indexOf("function renderActiveMode("), source.indexOf("function scheduleRender("));
 const initialize = source.slice(source.indexOf("chrome.storage.local\n  .get("), source.indexOf("function mutationAffectsFeed("));
 
 async function openPage(stored, hostname = "gmgn.ai") {
@@ -69,4 +70,29 @@ test("Binance floating visibility is independent of DeBot and GMGN", async () =>
   assert.equal((await openPage(stored)).context.displayMode, "mixed");
   binance.context.setDisplayMode("floating");
   assert.equal(stored.debotDisplayMode, "hidden");
+});
+
+test("GMGN floating mode renders even when the Twitter monitor is not open", async () => {
+  let ensured = 0;
+  let rendered = 0;
+  let removed = 0;
+  let synced = 0;
+  const context = vm.createContext({
+    location: { hostname: "gmgn.ai" },
+    document: { querySelector: () => null },
+    displayControl: { remove() { removed += 1; } },
+    floatingMessages: { replaceChildren() {} },
+    displayMode: "floating",
+    syncMixedMessages() { synced += 1; },
+    ensureDisplayControl() { ensured += 1; },
+    renderFloatingFeed() { rendered += 1; },
+    requestAnimationFrame() {},
+    clampDisplayControlToViewport() {},
+  });
+  vm.runInContext(`${siteConfig}\n${renderActiveMode}`, context);
+  context.renderActiveMode();
+  assert.deepEqual({ synced, ensured, rendered, removed }, { synced: 1, ensured: 1, rendered: 1, removed: 0 });
+  context.displayMode = "mixed";
+  context.renderActiveMode();
+  assert.deepEqual({ synced, ensured, rendered, removed }, { synced: 2, ensured: 1, rendered: 1, removed: 1 });
 });
