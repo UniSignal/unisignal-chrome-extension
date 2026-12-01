@@ -172,6 +172,29 @@ test("history cap and updates retain the reading position", async ({ page, worke
   expect(await list.evaluate((element) => element.scrollTop)).toBe(0);
 });
 
+test("GMGN floating window can be toggled without the Twitter monitor open", async ({ page, worker }) => {
+  await worker.evaluate(() => chrome.storage.local.set({ displayMode: "mixed" }));
+  await page.route("https://gmgn.ai/**", (route) => route.fulfill({
+    contentType: "text/html",
+    body: "<!doctype html><html><body></body></html>",
+  }));
+  await page.goto("https://gmgn.ai/?chain=bsc");
+  await expect.poll(() => worker.evaluate(() => contentPorts.size)).toBe(1);
+  const floating = page.locator("unisignal-display-control");
+  await expect(floating).toHaveCount(0);
+
+  await worker.evaluate(async () => {
+    const [{ sender }] = [...contentPorts];
+    await chrome.tabs.sendMessage(sender.tab.id, { type: "toggle-display-mode" });
+  });
+  await expect(floating).toBeVisible();
+  await snapshot(worker, [message(1)]);
+  await expect(page.locator("unisignal-display-control unisignal-telegram-feed article")).toHaveCount(1);
+
+  await floating.locator(".close-button").click();
+  await expect(floating).toHaveCount(0);
+});
+
 test("settings save and connection actions acknowledge actual worker responses", async ({ page, worker }) => {
   await openSettings(page, worker);
   const confirmation = page.locator(".save-confirmation");

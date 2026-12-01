@@ -686,10 +686,6 @@ function renderFloatingFeed() {
 function renderActiveMode() {
   if (!IS_FLOATING_ONLY) {
     syncMixedMessages();
-    if (!document.querySelector(TARGET_ROOT_SELECTOR)) {
-      displayControl?.remove();
-      return;
-    }
   }
 
   if (displayMode === "floating") {
