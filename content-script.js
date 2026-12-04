@@ -264,7 +264,7 @@ function getNotificationSound(message) {
 
 function appendSanitizedHtml(container, html) {
   const template = document.createElement("template");
-  template.innerHTML = html;
+  template.innerHTML = String(html ?? "").replace(/\r?\n\[event_id:[^\r\n\]]+\]\s*$/, "");
 
   function appendNodes(source, target) {
     for (const node of source.childNodes) {
@@ -355,7 +355,7 @@ function createMessageActions(data, contracts, compact = false) {
     return icon;
   }
 
-  if (Number.isInteger(data.channel_id) && Number.isInteger(data.message_id)) {
+  if (Number.isInteger(data.channel_id) && Number.isInteger(data.message_id) && data.message_id > 0) {
     const telegram = document.createElement("a");
     telegram.className = "action telegram";
     telegram.href = `https://t.me/c/${data.channel_id}/${data.message_id}`;
