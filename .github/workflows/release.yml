@@ -71,6 +71,7 @@ jobs:
             dashboard.css
             dashboard.html
             dashboard.js
+            debot-bridge.js
             floating-bridge.js
             gmgn-bridge.js
             icons

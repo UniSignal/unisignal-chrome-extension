@@ -49,27 +49,27 @@ test("missing or invalid saved modes use mixed mode", async () => {
   }
 });
 
-test("DeBot defaults to floating and hiding it preserves the GMGN preference", async () => {
+test("DeBot defaults to mixed and toggling floating preserves the GMGN preference", async () => {
   const stored = { displayMode: "mixed" };
   const page = await openPage(stored, "debot.ai");
-  assert.equal(page.context.displayMode, "floating");
-  page.context.setDisplayMode("hidden");
-  assert.equal((await openPage(stored, "debot.ai")).context.displayMode, "hidden");
-  assert.equal((await openPage(stored)).context.displayMode, "mixed");
+  assert.equal(page.context.displayMode, "mixed");
   page.context.setDisplayMode("floating");
   assert.equal((await openPage(stored, "debot.ai")).context.displayMode, "floating");
+  assert.equal((await openPage(stored)).context.displayMode, "mixed");
+  page.context.setDisplayMode("mixed");
+  assert.equal((await openPage(stored, "debot.ai")).context.displayMode, "mixed");
 });
 
 test("Binance floating visibility is independent of DeBot and GMGN", async () => {
-  const stored = { displayMode: "mixed", debotDisplayMode: "hidden" };
+  const stored = { displayMode: "mixed", debotDisplayMode: "floating" };
   const binance = await openPage(stored, "web3.binance.com");
   assert.equal(binance.context.displayMode, "floating");
   binance.context.setDisplayMode("hidden");
   assert.equal((await openPage(stored, "web3.binance.com")).context.displayMode, "hidden");
-  assert.equal((await openPage(stored, "debot.ai")).context.displayMode, "hidden");
+  assert.equal((await openPage(stored, "debot.ai")).context.displayMode, "floating");
   assert.equal((await openPage(stored)).context.displayMode, "mixed");
   binance.context.setDisplayMode("floating");
-  assert.equal(stored.debotDisplayMode, "hidden");
+  assert.equal(stored.debotDisplayMode, "floating");
 });
 
 test("GMGN floating mode renders even when the Twitter monitor is not open", async () => {

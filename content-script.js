@@ -2,7 +2,9 @@ const PAGE_PARAMS = new URLSearchParams(location.search);
 const FLOATING_SITE = {
   "debot.ai": {
     displayModeKey: "debotDisplayMode",
+    supportsMixed: true,
     logo: "DeBot_logo.png",
+    targetRootSelector: '[data-twitter-copyable-content="true"]',
     chains: [
       "bsc", "eth", "base", "robinhood", "arc", "stable", "xlayer", "monad",
       "hyperevm", "elysium", "pharos", "arbitrum",
@@ -14,13 +16,14 @@ const FLOATING_SITE = {
     chains: ["bsc", "eth", "base", "robinhood"],
   },
 }[location.hostname];
-const IS_FLOATING_ONLY = Boolean(FLOATING_SITE);
+const IS_FLOATING_ONLY = Boolean(FLOATING_SITE && !FLOATING_SITE.supportsMixed);
 const DISPLAY_MODE_STORAGE_KEY = FLOATING_SITE?.displayModeKey || "displayMode";
 const DEFAULT_DISPLAY_MODE = IS_FLOATING_ONLY ? "floating" : "mixed";
-const TARGET_ROOT_SELECTOR =
+const TARGET_ROOT_SELECTOR = FLOATING_SITE?.targetRootSelector || (
   PAGE_PARAMS.get("popout") === "true" && PAGE_PARAMS.get("target") === "xTracker"
     ? '[data-testid="x-tracker-root"]'
-    : '[data-id="KEY_X_SNIPER_RND_V1"], [data-testid="x-tracker-root"]';
+    : '[data-id="KEY_X_SNIPER_RND_V1"], [data-testid="x-tracker-root"]'
+);
 const MAX_MESSAGE_HISTORY = 100;
 const DEFAULT_MESSAGE_FONT_SIZE = 15;
 const MIN_MESSAGE_FONT_SIZE = 12;
@@ -235,7 +238,7 @@ function isAllowedLink(href) {
 }
 
 function getNotificationSound(message) {
-  if (IS_FLOATING_ONLY || !Number.isInteger(message.channel_id) || message.channel_id === MAIN_CHANNEL_ID) {
+  if (FLOATING_SITE || !Number.isInteger(message.channel_id) || message.channel_id === MAIN_CHANNEL_ID) {
     return {
       url: UNISIGNAL_SOUND_URL,
       volume: notificationVolume / 100,
@@ -320,7 +323,7 @@ function markContractTargets(container) {
 
     const chain = match[1].toLowerCase();
     const address = match[2].toLowerCase();
-    if (IS_FLOATING_ONLY && !FLOATING_SITE.chains.includes(chain)) continue;
+    if (FLOATING_SITE && !FLOATING_SITE.chains.includes(chain)) continue;
     gmgnContracts.set(`${chain}:${address}`, { chain, address });
     chainByAddress.set(address, chain);
     if (!link) continue;
@@ -404,7 +407,7 @@ function createMessageGroup(messages, host = document.createElement("unisignal-t
     event.preventDefault();
     event.stopPropagation();
     document.documentElement.dataset.unisignalNavigate =
-      IS_FLOATING_ONLY
+      FLOATING_SITE
         ? `/token/${target.dataset.gmgnChain}/${target.dataset.gmgnContract}`
         : `/${target.dataset.gmgnChain}/token/${target.dataset.gmgnContract}`;
     document.dispatchEvent(new Event("unisignal:navigate"));
