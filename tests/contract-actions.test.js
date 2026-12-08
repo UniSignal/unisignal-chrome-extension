@@ -43,6 +43,18 @@ for (const chain of [
   });
 }
 
+test("negative direct-push message_id omits Telegram link while keeping CA button", () => {
+  const link = { href: `https://gmgn.ai/bsc/token/${address}`, dataset: {} };
+  const contracts = markContractTargets({
+    textContent: "",
+    querySelectorAll: (selector) => selector === "a" ? [link] : [],
+  });
+  const actions = createMessageActions({ channel_id: 3985336399, message_id: -42 }, contracts);
+  assert.equal(actions.children.length, 1);
+  assert.equal(actions.children[0].dataset.gmgnChain, "bsc");
+  assert.equal(actions.children[0].dataset.gmgnContract, address);
+});
+
 test("plain Robinhood URL creates a CA button", () => {
   const contracts = markContractTargets({
     textContent: `https://gmgn.ai/robinhood/token/${address}。`,
