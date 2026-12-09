@@ -96,3 +96,22 @@ test("GMGN floating mode renders even when the Twitter monitor is not open", asy
   context.renderActiveMode();
   assert.deepEqual({ synced, ensured, rendered, removed }, { synced: 2, ensured: 1, rendered: 1, removed: 1 });
 });
+
+test("DeBot mixed-row CSS matches native 12px margin/radius and resists outer CSS reset without changing GMGN or floating cards", () => {
+  const cssSlice = source.slice(0, source.indexOf("const MESSAGE_STYLE_SHEET"));
+  const evalCss = (hostname) => vm.runInNewContext(
+    `${cssSlice}\nMESSAGE_CSS`,
+    { URLSearchParams, location: { hostname, search: "" }, chrome: { runtime: { getURL: (file) => file } } },
+  );
+
+  const debotCss = evalCss("debot.ai");
+  assert.match(debotCss, /:host\(\[data-unisignal-key\]\)\s*\{\s*margin:\s*12px !important;\s*padding:\s*0 !important;\s*\}/);
+  assert.match(debotCss, /:host\(\[data-unisignal-key\]\)\s*article\s*\{\s*padding:\s*12px;\s*border-radius:\s*12px;\s*\}/);
+  // Floating window group (<unisignal-telegram-feed> without data-unisignal-key) retains 8px host padding and 8px card radius.
+  assert.match(debotCss, /:host\s*\{[^}]*padding:\s*8px;/);
+  assert.match(debotCss, /\n  article\s*\{[^}]*border-radius:\s*8px;/);
+
+  const gmgnCss = evalCss("gmgn.ai");
+  assert.match(gmgnCss, /:host\(\[data-unisignal-key\]\)\s*\{\s*margin:\s*0 !important;\s*padding:\s*8px !important;\s*\}/);
+  assert.match(gmgnCss, /:host\(\[data-unisignal-key\]\)\s*article\s*\{\s*padding:\s*10px;\s*border-radius:\s*8px;\s*\}/);
+});

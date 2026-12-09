@@ -3,6 +3,10 @@ const FLOATING_SITE = {
   "debot.ai": {
     displayModeKey: "debotDisplayMode",
     supportsMixed: true,
+    mixedMargin: "12px",
+    mixedPadding: "0",
+    mixedCardPadding: "12px",
+    mixedCardRadius: "12px",
     logo: "DeBot_logo.png",
     targetRootSelector: '[data-twitter-copyable-content="true"]',
     chains: [
@@ -41,9 +45,14 @@ const GMGN_TOKEN_PATH_PATTERN =
 const MESSAGE_CSS = `
   :host {
     display: block;
+    box-sizing: border-box;
     padding: 8px;
     color: #f3f5f8;
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  :host([data-unisignal-key]) {
+    margin: ${FLOATING_SITE?.mixedMargin || "0"} !important;
+    padding: ${FLOATING_SITE?.mixedPadding || "8px"} !important;
   }
   * { box-sizing: border-box; }
   article {
@@ -51,6 +60,10 @@ const MESSAGE_CSS = `
     border: 1px solid rgb(101 214 196 / 32%);
     border-radius: 8px;
     background: rgb(16 28 31 / 96%);
+  }
+  :host([data-unisignal-key]) article {
+    padding: ${FLOATING_SITE?.mixedCardPadding || "10px"};
+    border-radius: ${FLOATING_SITE?.mixedCardRadius || "8px"};
   }
   article + article { margin-top: 7px; }
   .header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
