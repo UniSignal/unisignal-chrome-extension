@@ -12,8 +12,13 @@ function setup(inMonitor = true, pinState) {
   const subscribers = new Set();
   const states = [];
   let stateIndex = 0;
+  let reportPending = null;
+  let clearPending;
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
+    createContext: () => ({ Provider: {} }),
+    useContext: () => reportPending,
+    cloneElement: (element, props) => ({ ...element, props: { ...element.props, ...props } }),
     forwardRef: (render) => ({ render }),
     useRef: () => ({ current: null }),
     useState(initial) {
@@ -24,7 +29,11 @@ function setup(inMonitor = true, pinState) {
       }];
     },
     useEffect: () => {},
-    useLayoutEffect: () => {},
+    useLayoutEffect(effect, dependencies) {
+      if (!dependencies.length) return; // 监控面板挂载状态由 inMonitor 指定。
+      clearPending?.();
+      clearPending = effect();
+    },
     useMemo: (fn) => fn(),
     useCallback: (fn) => fn,
     useSyncExternalStore(subscribe, snapshot) {
@@ -88,6 +97,35 @@ function setup(inMonitor = true, pinState) {
   return {
     subscribers,
     chunks,
+    mountTracker(onClick) {
+      const jsx = (type, props, key) => ({ type, props, key });
+      const runtime = Object.freeze({ jsx, jsxs: jsx });
+      let pending = false;
+      const trackerReact = { ...React, useState: () => [pending, (next) => { pending = next; }] };
+      chunks.push([[], {
+        tracker(module, exports, require) {
+          const runtime = require("jsx");
+          require("react");
+          function XNewPostsToast() { return "x_new_posts"; }
+          exports.layout = (visible, click, Toast = XNewPostsToast) => runtime.jsxs("div", {
+            children: [runtime.jsx(Toast, { visible, onClick: click }), "native-list"],
+          }, "tracker");
+        },
+      }]);
+      const tracker = { exports: {} };
+      modules.tracker(tracker, tracker.exports, (id) => id === "jsx" ? runtime : trackerReact);
+      assert.equal(tracker.exports.layout(false, onClick, () => "other").type, "div");
+      return (nativeVisible = false) => {
+        const frame = tracker.exports.layout(nativeVisible, onClick);
+        assert.equal(frame.props.key, "tracker");
+        const provider = frame.type(frame.props);
+        reportPending = provider.props.value;
+        const [toast, list] = provider.children[0].props.children;
+        assert.equal(list, "native-list");
+        assert.equal(toast.props.onClick, onClick);
+        return toast.props;
+      };
+    },
     setMessages(messages) {
       dataset.unisignalMessages = JSON.stringify(messages);
       handlers.get("unisignal:sync-messages")();
@@ -167,6 +205,46 @@ test("reading pauses new rows until top, while edits and removals still apply", 
   props = bridge.render();
   assert.equal(props.data.length, 2);
   assert.equal(props.data[0].message.key, "1:3");
+});
+
+test("paused Telegram rows reuse the native new-posts toast and its scroll-to-top action", () => {
+  const bridge = setup();
+  const scroll = (scrollTop) => bridge.render().onScroll({ currentTarget: { scrollTop } });
+  const toast = bridge.mountTracker(() => scroll(0));
+  assert.equal(toast().visible, false);
+  const first = { key: "1:1", timestamp: 100 };
+  const next = { key: "1:2", timestamp: 200 };
+  bridge.setMessages([first]);
+  scroll(120);
+  bridge.setMessages([{ ...first, timestamp: 150 }]);
+  bridge.render();
+  assert.equal(toast().visible, false);
+  bridge.setMessages([first, next]);
+  assert.equal(bridge.render().data.length, 1);
+  assert.equal(toast().visible, true);
+  assert.equal(toast(true).visible, true);
+  toast().onClick();
+  assert.equal(bridge.render().data[0].message.key, next.key);
+  assert.equal(toast().visible, false);
+});
+
+test("clearing hidden messages never dismisses a native tweet notification", () => {
+  const bridge = setup();
+  const toast = bridge.mountTracker(() => {});
+  const first = { key: "1:1", timestamp: 100 };
+  const next = { key: "1:2", timestamp: 200 };
+  assert.equal(toast(true).visible, true);
+  bridge.setMessages([first]);
+  bridge.render().onScroll({ currentTarget: { scrollTop: 500 } });
+  for (const remaining of [[first], []]) {
+    bridge.setMessages([first, next]);
+    bridge.render();
+    assert.equal(toast().visible, true);
+    bridge.setMessages(remaining);
+    bridge.render();
+    assert.equal(toast(true).visible, true);
+    assert.equal(toast().visible, false);
+  }
 });
 
 test("lists outside the monitor retain their original data", () => {
