@@ -350,9 +350,25 @@ test("stale DOM fiber props never overwrite newer native tweets, and new realm o
     next.state.data.map((row, i) => next.state.computeItemKey(i, row)),
     ["unisignal:3912057240:1", "tw-old"],
   );
+
+  // 重新接管的 scroller 必须成功恢复悬停与滚动监听，不能因上次 abort 失效。
+  h.scroller.dispatch("mouseenter");
+  h.syncMessages([
+    { key: "3912057240:1", timestamp: 1796652010000 },
+    { key: "3912057240:3", timestamp: 1796652040000 },
+  ]);
+  assert.deepEqual(
+    next.state.data.map((row, i) => next.state.computeItemKey(i, row)),
+    ["unisignal:3912057240:1", "tw-old"],
+  );
+  h.scroller.dispatch("mouseleave");
+  assert.deepEqual(
+    next.state.data.map((row, i) => next.state.computeItemKey(i, row)),
+    ["unisignal:3912057240:3", "unisignal:3912057240:1", "tw-old"],
+  );
 });
 
-test("DeBot empty native list recovers pending messages when all readable rows vanish", () => {
+test("DeBot empty native list recovers pending messages and keeps pausing while reading continues", () => {
   const h = createHarness({ nativeData: [] });
   h.syncMessages([{ key: "1:1", timestamp: 100 }]);
   h.scroller.scrollTop = 200;
@@ -361,6 +377,42 @@ test("DeBot empty native list recovers pending messages when all readable rows v
   h.syncMessages([{ key: "1:1", timestamp: 100 }, { key: "2:1", timestamp: 200 }]);
   assert.deepEqual(h.state.data.map((row, i) => h.state.computeItemKey(i, row)), ["unisignal:1:1"]);
 
+  // 旧可读行全部消失后立即恢复 2:1，且仍在非顶部阅读时后续 3:1 继续暂停，回顶后才刷新。
   h.syncMessages([{ key: "2:1", timestamp: 200 }]);
   assert.deepEqual(h.state.data.map((row, i) => h.state.computeItemKey(i, row)), ["unisignal:2:1"]);
+
+  h.syncMessages([{ key: "2:1", timestamp: 200 }, { key: "3:1", timestamp: 300 }]);
+  assert.deepEqual(h.state.data.map((row, i) => h.state.computeItemKey(i, row)), ["unisignal:2:1"]);
+
+  h.scroller.scrollTop = 0;
+  h.scroller.dispatch("scroll");
+  assert.deepEqual(
+    h.state.data.map((row, i) => h.state.computeItemKey(i, row)),
+    ["unisignal:3:1", "unisignal:2:1"],
+  );
+});
+
+test("DeBot floating mode clears pause even from empty list and re-anchors pause after returning to mixed", () => {
+  const h = createHarness({
+    nativeData: [{ doc_id: "tw-1", publish_timestamp: 1796652000000 }],
+  });
+  h.scroller.scrollTop = 300;
+  h.scroller.dispatch("scroll");
+  h.syncMessages([], false);
+  h.scroller.scrollTop = 500;
+  h.scroller.dispatch("scroll");
+
+  // 切回混排时悬浮窗已读消息立即展示，随后仍在非顶部阅读时新增消息继续暂停。
+  h.syncMessages([{ key: "1:1", timestamp: 1796652005000 }], true);
+  assert.deepEqual(h.state.data.map((row, i) => h.state.computeItemKey(i, row)), ["unisignal:1:1", "tw-1"]);
+
+  h.syncMessages([{ key: "1:1", timestamp: 1796652005000 }, { key: "1:2", timestamp: 1796652010000 }], true);
+  assert.deepEqual(h.state.data.map((row, i) => h.state.computeItemKey(i, row)), ["unisignal:1:1", "tw-1"]);
+
+  h.scroller.scrollTop = 0;
+  h.scroller.dispatch("scroll");
+  assert.deepEqual(
+    h.state.data.map((row, i) => h.state.computeItemKey(i, row)),
+    ["unisignal:1:2", "unisignal:1:1", "tw-1"],
+  );
 });

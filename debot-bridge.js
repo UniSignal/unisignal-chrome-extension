@@ -24,8 +24,7 @@
 
     // Reuse DeBot's React Router navigator so navigation preserves the page and feed.
     for (const link of document.querySelectorAll('a[href^="/"]')) {
-      const fiberKey = Object.keys(link).find((key) => key.startsWith("__reactFiber$"));
-      for (let fiber = link[fiberKey]; fiber; fiber = fiber.return) {
+      for (let fiber = getFiberFromElement(link); fiber; fiber = fiber.return) {
         const navigator = fiber.memoizedProps?.value?.navigator;
         if (typeof navigator?.push === "function") {
           navigator.push(path);
@@ -212,10 +211,15 @@
     }
   }
 
-  function bindScroller(entry, scroller) {
-    if (!scroller || entry.scroller === scroller) return;
+  function unbindScroller(entry) {
     entry.scrollerController?.abort();
     entry.scrollerController = null;
+    entry.scroller = null;
+  }
+
+  function bindScroller(entry, scroller) {
+    if (!scroller || entry.scroller === scroller) return;
+    unbindScroller(entry);
     entry.scroller = scroller;
     if (typeof scroller.addEventListener !== "function") return;
 
@@ -238,9 +242,7 @@
       updatePauseState(entry);
     }, options);
     scroller.addEventListener("scroll", () => {
-      const nextAtTop = readAtTop();
-      if (entry.atTop === nextAtTop) return;
-      entry.atTop = nextAtTop;
+      entry.atTop = readAtTop();
       updatePauseState(entry);
     }, options);
 
@@ -254,9 +256,7 @@
   function attachRealm(entry, realm) {
     if (entry.realm && entry.realm !== realm) {
       instances.delete(entry.realm);
-      entry.scrollerController?.abort();
-      entry.scrollerController = null;
-      entry.scroller = null;
+      unbindScroller(entry);
       entry.isHovered = false;
       entry.atTop = true;
       entry.readingKeys = null;
@@ -264,11 +264,11 @@
     const existing = instances.get(realm);
     if (existing && existing !== entry) {
       entry.container = entry.container || existing.container;
-      if (!entry.scroller && existing.scroller) {
-        bindScroller(entry, existing.scroller);
+      const previousScroller = existing.scroller;
+      unbindScroller(existing);
+      if (!entry.scroller && previousScroller) {
+        bindScroller(entry, previousScroller);
       }
-      existing.scrollerController?.abort();
-      existing.scrollerController = null;
     }
     entry.realm = realm;
     instances.set(realm, entry);
@@ -284,6 +284,7 @@
 
   function buildMixedProps(entry, nativeProps) {
     const activeMessages = getActiveMessages(entry);
+    if (!entry.readingKeys) updatePauseState(entry, false);
     const hasMixed = activeMessages.length > 0;
 
     const onMouseEnter = (event) => {
@@ -382,7 +383,7 @@
   function syncAllInstances() {
     for (const [realm, entry] of instances) {
       if (isEntryDisconnected(realm, entry)) {
-        entry.scrollerController?.abort();
+        unbindScroller(entry);
         instances.delete(realm);
         continue;
       }
@@ -416,11 +417,9 @@
       }
 
       const entry = getOrCreateEntryForRef(ref);
-      const element = (() => {
-        captureNativeProps(entry, props);
-        const mixed = buildMixedProps(entry, entry.nativeProps);
-        return originalRender.call(this, mixed, ref);
-      })();
+      captureNativeProps(entry, props);
+      const mixed = buildMixedProps(entry, entry.nativeProps);
+      const element = originalRender.call(this, mixed, ref);
       if (element?.$$typeof) reactElementType = element.$$typeof;
 
       const realm = element?.props?.value;
@@ -471,7 +470,7 @@
   function scanContainers(pushNew = true) {
     for (const [realm, entry] of instances) {
       if (isEntryDisconnected(realm, entry)) {
-        entry.scrollerController?.abort();
+        unbindScroller(entry);
         instances.delete(realm);
       }
     }
@@ -506,12 +505,13 @@
       if (!entry) {
         entry = fiber.ref ? getOrCreateEntryForRef(fiber.ref) : createEntry(container);
       }
+      const shouldCapture = entry.realm !== realm || !entry.nativeProps;
       entry.container = container;
       if (fiber.ref && (typeof fiber.ref === "object" || typeof fiber.ref === "function")) {
         entriesByRef.set(fiber.ref, entry);
       }
       attachRealm(entry, realm);
-      if (isNew || !entry.nativeProps) {
+      if (shouldCapture) {
         captureNativeProps(entry, fiber.memoizedProps);
       }
       bindScroller(entry, scroller);
