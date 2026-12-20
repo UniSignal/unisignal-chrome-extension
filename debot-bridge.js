@@ -13,7 +13,8 @@
 
   let reactElementType = REACT_ELEMENT_FALLBACK;
   let messages = [];
-  let signature = "[]";
+  let mixedEnabled = true;
+  let signature = "1:[]";
   let scanScheduled = false;
 
   document.addEventListener("unisignal:navigate", () => {
@@ -22,13 +23,14 @@
     if (!TOKEN_PATH.test(path || "") || location.pathname === path) return;
 
     // Reuse DeBot's React Router navigator so navigation preserves the page and feed.
-    const link = document.querySelector('a[href^="/"]');
-    const fiberKey = link && Object.keys(link).find((key) => key.startsWith("__reactFiber$"));
-    for (let fiber = link?.[fiberKey]; fiber; fiber = fiber.return) {
-      const navigator = fiber.memoizedProps?.value?.navigator;
-      if (typeof navigator?.push === "function") {
-        navigator.push(path);
-        return;
+    for (const link of document.querySelectorAll('a[href^="/"]')) {
+      const fiberKey = Object.keys(link).find((key) => key.startsWith("__reactFiber$"));
+      for (let fiber = link[fiberKey]; fiber; fiber = fiber.return) {
+        const navigator = fiber.memoizedProps?.value?.navigator;
+        if (typeof navigator?.push === "function") {
+          navigator.push(path);
+          return;
+        }
       }
     }
     console.warn(`UniSignal: ${location.hostname} 路由尚未就绪，无法打开代币页面`);
@@ -36,8 +38,12 @@
 
   document.addEventListener("unisignal:sync-messages", () => {
     const serialized = document.documentElement.dataset.unisignalMessages;
+    const rawMixed = document.documentElement.dataset.unisignalMixed;
     delete document.documentElement.dataset.unisignalMessages;
-    if (!serialized || serialized === signature) return;
+    delete document.documentElement.dataset.unisignalMixed;
+    const nextMixed = rawMixed === undefined ? true : rawMixed === "1";
+    const nextSignature = `${nextMixed ? "1" : "0"}:${serialized}`;
+    if (!serialized || nextSignature === signature) return;
 
     try {
       const next = JSON.parse(serialized);
@@ -45,8 +51,9 @@
         typeof item?.key === "string" && Number.isFinite(item.timestamp)
       )) return;
       messages = next;
-      signature = serialized;
-      scanContainers();
+      mixedEnabled = nextMixed;
+      signature = nextSignature;
+      scanContainers(false);
       syncAllInstances();
     } catch {
       return;
@@ -112,12 +119,17 @@
   }
 
   function getActiveMessages(entry) {
-    if (messages.length === 0) {
-      entry.readingKeys = null;
+    if (!mixedEnabled || messages.length === 0) {
+      if (!mixedEnabled || !entry.nativeProps?.data?.length) entry.readingKeys = null;
       return [];
     }
     if (!entry.readingKeys) return messages;
-    return messages.filter((message) => entry.readingKeys.has(message.key));
+    const active = messages.filter((message) => entry.readingKeys.has(message.key));
+    if (active.length === 0 && !entry.nativeProps?.data?.length) {
+      entry.readingKeys = null;
+      return messages;
+    }
+    return active;
   }
 
   function mergeMessages(nativeItems, telegramMessages) {
@@ -171,6 +183,8 @@
   function createEntry(container = null) {
     return {
       container,
+      scroller: null,
+      scrollerController: null,
       realm: null,
       nativeProps: null,
       isHovered: false,
@@ -179,18 +193,93 @@
     };
   }
 
-  function updatePauseState(entry) {
+  function updatePauseState(entry, pushOnResume = true) {
+    if (!mixedEnabled) {
+      entry.readingKeys = null;
+      return;
+    }
     const paused = entry.isHovered || !entry.atTop;
     if (paused) {
-      if (!entry.readingKeys && messages.length > 0) {
+      const hasReadableList = messages.length > 0 || Boolean(entry.nativeProps?.data?.length);
+      if (!entry.readingKeys && hasReadableList) {
         entry.readingKeys = new Set(messages.map((message) => message.key));
       }
       return;
     }
     if (entry.readingKeys) {
       entry.readingKeys = null;
-      pushToRealm(entry);
+      if (pushOnResume) pushToRealm(entry);
     }
+  }
+
+  function bindScroller(entry, scroller) {
+    if (!scroller || entry.scroller === scroller) return;
+    entry.scrollerController?.abort();
+    entry.scrollerController = null;
+    entry.scroller = scroller;
+    if (typeof scroller.addEventListener !== "function") return;
+
+    const controller = new AbortController();
+    entry.scrollerController = controller;
+    const options = { signal: controller.signal, passive: true };
+    const readAtTop = () => {
+      const threshold = Number(entry.nativeProps?.atTopThreshold) || 0;
+      return (scroller.scrollTop ?? 0) <= threshold;
+    };
+
+    scroller.addEventListener("mouseenter", () => {
+      if (entry.isHovered) return;
+      entry.isHovered = true;
+      updatePauseState(entry);
+    }, options);
+    scroller.addEventListener("mouseleave", () => {
+      if (!entry.isHovered) return;
+      entry.isHovered = false;
+      updatePauseState(entry);
+    }, options);
+    scroller.addEventListener("scroll", () => {
+      const nextAtTop = readAtTop();
+      if (entry.atTop === nextAtTop) return;
+      entry.atTop = nextAtTop;
+      updatePauseState(entry);
+    }, options);
+
+    entry.isHovered = Boolean(scroller.matches?.(":hover"));
+    if (typeof scroller.scrollTop === "number") {
+      entry.atTop = readAtTop();
+    }
+    updatePauseState(entry, false);
+  }
+
+  function attachRealm(entry, realm) {
+    if (entry.realm && entry.realm !== realm) {
+      instances.delete(entry.realm);
+      entry.scrollerController?.abort();
+      entry.scrollerController = null;
+      entry.scroller = null;
+      entry.isHovered = false;
+      entry.atTop = true;
+      entry.readingKeys = null;
+    }
+    const existing = instances.get(realm);
+    if (existing && existing !== entry) {
+      entry.container = entry.container || existing.container;
+      if (!entry.scroller && existing.scroller) {
+        bindScroller(entry, existing.scroller);
+      }
+      existing.scrollerController?.abort();
+      existing.scrollerController = null;
+    }
+    entry.realm = realm;
+    instances.set(realm, entry);
+  }
+
+  function isEntryDisconnected(realm, entry) {
+    return (
+      entry.realm !== realm ||
+      Boolean(entry.container && !entry.container.isConnected) ||
+      Boolean(entry.scroller && !entry.scroller.isConnected)
+    );
   }
 
   function buildMixedProps(entry, nativeProps) {
@@ -292,7 +381,8 @@
 
   function syncAllInstances() {
     for (const [realm, entry] of instances) {
-      if (entry.container && !entry.container.isConnected) {
+      if (isEntryDisconnected(realm, entry)) {
+        entry.scrollerController?.abort();
         instances.delete(realm);
         continue;
       }
@@ -326,19 +416,20 @@
       }
 
       const entry = getOrCreateEntryForRef(ref);
-      captureNativeProps(entry, props);
-      const mixed = buildMixedProps(entry, entry.nativeProps);
-      const element = originalRender.call(this, mixed, ref);
+      const element = (() => {
+        captureNativeProps(entry, props);
+        const mixed = buildMixedProps(entry, entry.nativeProps);
+        return originalRender.call(this, mixed, ref);
+      })();
       if (element?.$$typeof) reactElementType = element.$$typeof;
 
       const realm = element?.props?.value;
       if (isVirtuosoRealm(realm)) {
-        const existing = instances.get(realm);
-        if (existing && existing !== entry) {
-          entry.container = entry.container || existing.container;
+        const realmChanged = Boolean(entry.realm && entry.realm !== realm);
+        attachRealm(entry, realm);
+        if (realmChanged && messages.length > 0 && mixedEnabled) {
+          pushToRealm(entry);
         }
-        entry.realm = realm;
-        instances.set(realm, entry);
       }
 
       return element;
@@ -377,37 +468,54 @@
     return null;
   }
 
-  function scanContainers() {
+  function scanContainers(pushNew = true) {
     for (const [realm, entry] of instances) {
-      if (entry.container && !entry.container.isConnected) {
+      if (isEntryDisconnected(realm, entry)) {
+        entry.scrollerController?.abort();
         instances.delete(realm);
       }
     }
 
     const containers = document.querySelectorAll(MONITOR_SELECTOR);
     for (const container of containers) {
+      const scroller = container.querySelector("[data-virtuoso-scroller]");
+      let activeForScroller = false;
+      if (scroller) {
+        for (const [realm, existing] of instances) {
+          if (existing.realm === realm && existing.container === container &&
+              existing.scroller === scroller && existing.nativeProps) {
+            activeForScroller = true;
+            break;
+          }
+        }
+      }
+      if (activeForScroller) continue;
+
       const found = findVirtuosoFiber(container);
       if (!found) continue;
 
       const { fiber, realm } = found;
+      const childType = fiber.child?.memoizedProps?.children?.$$typeof;
+      if (childType === REACT_ELEMENT_FALLBACK || childType === REACT_TRANSITIONAL_ELEMENT) {
+        reactElementType = childType;
+      }
       installVirtuosoWrapper(fiber.type);
 
       let entry = instances.get(realm);
       const isNew = !entry;
       if (!entry) {
         entry = fiber.ref ? getOrCreateEntryForRef(fiber.ref) : createEntry(container);
-        entry.container = container;
-        entry.realm = realm;
-        instances.set(realm, entry);
-      } else {
-        entry.container = container;
-        if (fiber.ref && (typeof fiber.ref === "object" || typeof fiber.ref === "function")) {
-          entriesByRef.set(fiber.ref, entry);
-        }
       }
-
-      captureNativeProps(entry, fiber.memoizedProps);
-      if (isNew && messages.length > 0) {
+      entry.container = container;
+      if (fiber.ref && (typeof fiber.ref === "object" || typeof fiber.ref === "function")) {
+        entriesByRef.set(fiber.ref, entry);
+      }
+      attachRealm(entry, realm);
+      if (isNew || !entry.nativeProps) {
+        captureNativeProps(entry, fiber.memoizedProps);
+      }
+      bindScroller(entry, scroller);
+      if (pushNew && isNew && messages.length > 0 && mixedEnabled) {
         pushToRealm(entry);
       }
     }

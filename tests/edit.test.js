@@ -136,10 +136,12 @@ function setup(inMonitor = true, pinState) {
         return toast.props;
       };
     },
-    setMessages(messages) {
+    setMessages(messages, mixed) {
+      if (mixed !== undefined) dataset.unisignalMixed = mixed ? "1" : "0";
       dataset.unisignalMessages = JSON.stringify(messages);
       handlers.get("unisignal:sync-messages")();
       assert.equal(dataset.unisignalMessages, undefined);
+      assert.equal(dataset.unisignalMixed, undefined);
     },
     render(items = []) {
       stateIndex = 0;
@@ -274,25 +276,29 @@ test("pending rows surface without toast deadlock when all readable rows vanish 
   assert.equal(toast().visible, false);
 });
 
-test("floating reset clears reading pause and scrolling tweets while floating does not hide messages on return", () => {
+test("first Telegram message pauses while reading native tweets, and floating mode clears pause even from empty snapshot", () => {
   const bridge = setup();
   const tweets = [native("t1", 150)];
   const toast = bridge.mountTracker(() => bridge.scrollToTop());
   toast();
+
+  // 尚无 Telegram 历史消息时向下阅读原生推文，首条到达的 Telegram 消息仍应暂停并触发提示。
+  bridge.render(tweets).onScroll({ currentTarget: { scrollTop: 400 } });
+  bridge.render(tweets);
   const first = { key: "1:1", timestamp: 200 };
   const second = { key: "1:2", timestamp: 300 };
   bridge.setMessages([first]);
-  bridge.render(tweets).onScroll({ currentTarget: { scrollTop: 400 } });
-  bridge.render(tweets);
+  assert.equal(bridge.render(tweets).data, tweets);
+  assert.equal(toast().visible, true);
 
-  // 切换到悬浮模式会同步空数组，且悬浮期间继续滚动原生推文不应建立空暂停集合。
-  bridge.setMessages([]);
+  // 切换到悬浮模式会同步 mixed=0 与空数组，悬浮期间继续滚动原生推文不应建立暂停集合。
+  bridge.setMessages([], false);
   assert.equal(bridge.render(tweets).data, tweets);
   assert.equal(toast().visible, false);
   bridge.render(tweets).onScroll({ currentTarget: { scrollTop: 600 } });
   bridge.render(tweets);
 
-  bridge.setMessages([first, second]);
+  bridge.setMessages([first, second], true);
   assert.equal(bridge.render(tweets).data.length, 3);
   assert.equal(toast().visible, false);
 });

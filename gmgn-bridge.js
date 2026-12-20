@@ -8,7 +8,8 @@
   const listeners = new Set();
   const wrappedFactories = new WeakSet();
   let messages = [];
-  let signature = "[]";
+  let mixedEnabled = true;
+  let signature = "1:[]";
   let usePinnedTweets;
   let PendingContext;
 
@@ -22,8 +23,12 @@
 
   document.addEventListener("unisignal:sync-messages", () => {
     const serialized = document.documentElement.dataset.unisignalMessages;
+    const rawMixed = document.documentElement.dataset.unisignalMixed;
     delete document.documentElement.dataset.unisignalMessages;
-    if (!serialized || serialized === signature) return;
+    delete document.documentElement.dataset.unisignalMixed;
+    const nextMixed = rawMixed === undefined ? true : rawMixed === "1";
+    const nextSignature = `${nextMixed ? "1" : "0"}:${serialized}`;
+    if (!serialized || nextSignature === signature) return;
 
     try {
       const next = JSON.parse(serialized);
@@ -31,7 +36,8 @@
         typeof item?.key === "string" && Number.isFinite(item.timestamp)
       )) return;
       messages = next;
-      signature = serialized;
+      mixedEnabled = nextMixed;
+      signature = nextSignature;
       for (const listener of listeners) listener();
     } catch {
       return;
@@ -80,26 +86,27 @@
         const [inMonitor, setInMonitor] = React.useState(false);
         const [readingKeys, setReadingKeys] = React.useState(null);
         const snapshot = React.useSyncExternalStore(subscribe, () => messages, () => messages);
+        const isMixed = React.useSyncExternalStore(subscribe, () => mixedEnabled, () => mixedEnabled);
         React.useLayoutEffect(() => {
           setInMonitor(Boolean(host.current?.closest(MONITOR_SELECTOR)));
         }, []);
-        const canKeepReading = Boolean(readingKeys) && snapshot.length > 0 &&
+        const canKeepReading = isMixed && Boolean(readingKeys) &&
           (nativeProps.data.length > 0 || snapshot.some((message) => readingKeys.has(message.key)));
         React.useLayoutEffect(() => {
           if (readingKeys && !canKeepReading) setReadingKeys(null);
         }, [readingKeys, canKeepReading]);
         const onScroll = React.useCallback((event) => {
-          const reading = event.currentTarget.scrollTop > 0 && snapshot.length > 0;
+          const reading = isMixed && event.currentTarget.scrollTop > 0;
           // 与原生推文一致：阅读中暂停新增，回到顶部再显示；编辑和删除仍立即生效。
           setReadingKeys((current) => reading
             ? current || new Set(snapshot.map((message) => message.key))
             : null);
           nativeProps.onScroll?.(event);
-        }, [snapshot, nativeProps.onScroll]);
-        const activeMessages = React.useMemo(() => inMonitor
+        }, [isMixed, snapshot, nativeProps.onScroll]);
+        const activeMessages = React.useMemo(() => inMonitor && isMixed
           ? (canKeepReading ? snapshot.filter((message) => readingKeys.has(message.key)) : snapshot)
-          : [], [snapshot, inMonitor, canKeepReading, readingKeys]);
-        const hasPending = inMonitor && activeMessages.length < snapshot.length;
+          : [], [snapshot, inMonitor, isMixed, canKeepReading, readingKeys]);
+        const hasPending = inMonitor && isMixed && activeMessages.length < snapshot.length;
         React.useLayoutEffect(() => {
           if (!setPending || !hasPending) return;
           setPending(true);

@@ -525,12 +525,15 @@ function syncMixedMessages() {
     }
     mixedMessagesDirty = false;
   }
-  const signature = displayMode === "mixed" ? mixedMessagesSignature : "[]";
-  if (signature === lastInjectedSignature) return;
+  const mixed = displayMode === "mixed" ? "1" : "0";
+  const signature = mixed === "1" ? mixedMessagesSignature : "[]";
+  const syncKey = `${mixed}:${signature}`;
+  if (syncKey === lastInjectedSignature) return;
 
+  document.documentElement.dataset.unisignalMixed = mixed;
   document.documentElement.dataset.unisignalMessages = signature;
   document.dispatchEvent(new Event("unisignal:sync-messages"));
-  lastInjectedSignature = signature;
+  lastInjectedSignature = syncKey;
 }
 
 function setDisplayMode(mode) {

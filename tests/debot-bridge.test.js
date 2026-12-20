@@ -75,12 +75,31 @@ function createHarness({ withRouter = true, pathname = "/meme", nativeData = [] 
     return: null,
   };
 
-  const scroller = { __reactFiber$test: fiber };
+  const scrollerListeners = new Map();
+  const scroller = {
+    isConnected: true,
+    scrollTop: 0,
+    hovered: false,
+    __reactFiber$test: fiber,
+    matches(selector) {
+      return selector === ":hover" ? scroller.hovered : false;
+    },
+    addEventListener(type, handler, options) {
+      if (!scrollerListeners.has(type)) scrollerListeners.set(type, new Set());
+      const bucket = scrollerListeners.get(type);
+      bucket.add(handler);
+      options?.signal?.addEventListener("abort", () => bucket.delete(handler), { once: true });
+    },
+    dispatch(type) {
+      for (const handler of [...(scrollerListeners.get(type) || [])]) handler({});
+    },
+  };
   const container = {
     isConnected: true,
     firstElementChild: scroller,
     querySelector: (selector) => selector === "[data-virtuoso-scroller]" ? scroller : null,
   };
+  const plainLink = {};
 
   class FakeMutationObserver {
     constructor(callback) {
@@ -90,6 +109,7 @@ function createHarness({ withRouter = true, pathname = "/meme", nativeData = [] 
   }
 
   vm.runInNewContext(source, {
+    AbortController,
     location: { pathname, hostname: "debot.ai" },
     console: { warn: (value) => warnings.push(value) },
     MutationObserver: FakeMutationObserver,
@@ -103,11 +123,13 @@ function createHarness({ withRouter = true, pathname = "/meme", nativeData = [] 
     document: {
       documentElement: { dataset },
       querySelector: (selector) => {
-        if (selector === 'a[href^="/"]') return withRouter ? link : null;
+        if (selector === 'a[href^="/"]') return withRouter ? plainLink : null;
         return null;
       },
-      querySelectorAll: (selector) =>
-        selector === '[data-twitter-copyable-content="true"]' ? [container] : [],
+      querySelectorAll: (selector) => {
+        if (selector === 'a[href^="/"]') return withRouter ? [plainLink, link] : [plainLink];
+        return selector === '[data-twitter-copyable-content="true"]' ? [container] : [];
+      },
       addEventListener: (name, callback) => {
         listeners.set(name, callback);
       },
@@ -119,6 +141,8 @@ function createHarness({ withRouter = true, pathname = "/meme", nativeData = [] 
     warnings,
     realm,
     state,
+    scroller,
+    fiber,
     virtuosoType,
     virtuosoRef,
     nativeProps,
@@ -127,7 +151,8 @@ function createHarness({ withRouter = true, pathname = "/meme", nativeData = [] 
       dataset.unisignalNavigate = value;
       listeners.get("unisignal:navigate")();
     },
-    syncMessages(list) {
+    syncMessages(list, mixed) {
+      if (mixed !== undefined) dataset.unisignalMixed = mixed ? "1" : "0";
       dataset.unisignalMessages = JSON.stringify(list);
       listeners.get("unisignal:sync-messages")();
     },
@@ -257,4 +282,85 @@ test("non-Twitter Virtuoso tables are passed through untouched", () => {
   };
   h.virtuosoType.render(otherProps, { current: {} });
   assert.strictEqual(h.renderCalls.at(-1).props, otherProps);
+});
+
+test("first-mount scroller hover and scroll pause before any parent Virtuoso re-render", () => {
+  const h = createHarness({
+    nativeData: [{ doc_id: "tw-1", publish_timestamp: 1796652000000 }],
+  });
+  assert.equal(h.renderCalls.length, 0);
+
+  // 尚无父组件重渲染且无 Telegram 历史时直接悬停，首条消息也应暂停并在移出后刷新。
+  h.scroller.dispatch("mouseenter");
+  h.syncMessages([{ key: "3912057240:1", timestamp: 1796652005000 }]);
+  assert.deepEqual(h.state.data.map((row, i) => h.state.computeItemKey(i, row)), ["tw-1"]);
+
+  h.scroller.dispatch("mouseleave");
+  assert.deepEqual(
+    h.state.data.map((row, i) => h.state.computeItemKey(i, row)),
+    ["unisignal:3912057240:1", "tw-1"],
+  );
+
+  // 直接通过真实 scroller 滚动同样暂停新增，回顶后刷新。
+  h.scroller.scrollTop = 240;
+  h.scroller.dispatch("scroll");
+  h.syncMessages([
+    { key: "3912057240:1", timestamp: 1796652005000 },
+    { key: "3912057240:2", timestamp: 1796652010000 },
+  ]);
+  assert.deepEqual(
+    h.state.data.map((row, i) => h.state.computeItemKey(i, row)),
+    ["unisignal:3912057240:1", "tw-1"],
+  );
+
+  h.scroller.scrollTop = 0;
+  h.scroller.dispatch("scroll");
+  assert.deepEqual(
+    h.state.data.map((row, i) => h.state.computeItemKey(i, row)),
+    ["unisignal:3912057240:2", "unisignal:3912057240:1", "tw-1"],
+  );
+});
+
+test("stale DOM fiber props never overwrite newer native tweets, and new realm on same ref resets pause", () => {
+  const oldTweet = { doc_id: "tw-old", publish_timestamp: 1796652000000 };
+  const newTweet = { doc_id: "tw-new", publish_timestamp: 1796652020000 };
+  const h = createHarness({ nativeData: [oldTweet] });
+
+  // 父组件重绘传入新推文，而 DOM 节点引用的 alternate fiber.memoizedProps 仍保留旧数组。
+  h.virtuosoType.render({ ...h.nativeProps, data: [newTweet, oldTweet] }, h.virtuosoRef);
+  h.scroller.scrollTop = 300;
+  h.scroller.dispatch("scroll");
+  h.syncMessages([{ key: "3912057240:1", timestamp: 1796652010000 }]);
+  assert.deepEqual(
+    h.state.data.map((row, i) => h.state.computeItemKey(i, row)),
+    ["tw-new", "tw-old"],
+  );
+
+  // 同一 ref 重挂载新 Virtuoso realm 时应清除旧暂停状态并移除旧 realm，直接展示当前消息。
+  const next = createRealm();
+  h.fiber.child = { memoizedProps: { value: next.realm } };
+  h.scroller.isConnected = false;
+  h.syncMessages([{ key: "3912057240:1", timestamp: 1796652010000 }, { key: "3912057240:2", timestamp: 1796652030000 }]);
+  assert.deepEqual(next.state.data, []);
+
+  h.scroller.isConnected = true;
+  h.scroller.scrollTop = 0;
+  h.syncMessages([{ key: "3912057240:1", timestamp: 1796652010000 }]);
+  assert.deepEqual(
+    next.state.data.map((row, i) => next.state.computeItemKey(i, row)),
+    ["unisignal:3912057240:1", "tw-old"],
+  );
+});
+
+test("DeBot empty native list recovers pending messages when all readable rows vanish", () => {
+  const h = createHarness({ nativeData: [] });
+  h.syncMessages([{ key: "1:1", timestamp: 100 }]);
+  h.scroller.scrollTop = 200;
+  h.scroller.dispatch("scroll");
+
+  h.syncMessages([{ key: "1:1", timestamp: 100 }, { key: "2:1", timestamp: 200 }]);
+  assert.deepEqual(h.state.data.map((row, i) => h.state.computeItemKey(i, row)), ["unisignal:1:1"]);
+
+  h.syncMessages([{ key: "2:1", timestamp: 200 }]);
+  assert.deepEqual(h.state.data.map((row, i) => h.state.computeItemKey(i, row)), ["unisignal:2:1"]);
 });
