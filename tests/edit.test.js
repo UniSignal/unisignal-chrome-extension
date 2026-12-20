@@ -11,9 +11,22 @@ function setup(inMonitor = true, pinState) {
   const dataset = {};
   const subscribers = new Set();
   const states = [];
+  const effects = [];
   let stateIndex = 0;
+  let effectIndex = 0;
   let reportPending = null;
-  let clearPending;
+  let lastListProps = null;
+  function runEffect(effect, dependencies) {
+    const index = effectIndex++;
+    if (dependencies && dependencies.length === 0) return; // 监控面板挂载状态由 inMonitor 指定。
+    const previous = effects[index];
+    if (previous && dependencies && previous.dependencies?.length === dependencies.length &&
+        dependencies.every((value, i) => Object.is(value, previous.dependencies[i]))) {
+      return;
+    }
+    previous?.cleanup?.();
+    effects[index] = { dependencies, cleanup: effect() };
+  }
   const React = {
     createElement: (type, props, ...children) => ({ type, props, children }),
     createContext: () => ({ Provider: {} }),
@@ -28,12 +41,8 @@ function setup(inMonitor = true, pinState) {
         states[index] = typeof value === "function" ? value(states[index]) : value;
       }];
     },
-    useEffect: () => {},
-    useLayoutEffect(effect, dependencies) {
-      if (!dependencies.length) return; // 监控面板挂载状态由 inMonitor 指定。
-      clearPending?.();
-      clearPending = effect();
-    },
+    useEffect: runEffect,
+    useLayoutEffect: runEffect,
     useMemo: (fn) => fn(),
     useCallback: (fn) => fn,
     useSyncExternalStore(subscribe, snapshot) {
@@ -101,7 +110,8 @@ function setup(inMonitor = true, pinState) {
       const jsx = (type, props, key) => ({ type, props, key });
       const runtime = Object.freeze({ jsx, jsxs: jsx });
       let pending = false;
-      const trackerReact = { ...React, useState: () => [pending, (next) => { pending = next; }] };
+      const setPending = (next) => { pending = next; };
+      const trackerReact = { ...React, useState: () => [pending, setPending] };
       chunks.push([[], {
         tracker(module, exports, require) {
           const runtime = require("jsx");
@@ -133,10 +143,18 @@ function setup(inMonitor = true, pinState) {
     },
     render(items = []) {
       stateIndex = 0;
+      effectIndex = 0;
       const wrapper = module.exports.List.type.render({ ...nativeProps, data: items }, null);
       let tree = wrapper.type(wrapper.props);
       if (typeof tree.type === "function") tree = tree.type(tree.props);
-      return tree.children[0].props;
+      lastListProps = tree.children[0].props;
+      return lastListProps;
+    },
+    scrollToTop() {
+      // 真实 GMGN sO.w 在 data 为空时卸载 Virtuoso，scrollToTop 不会派发滚动事件。
+      if (lastListProps?.data.length > 0) {
+        lastListProps.onScroll?.({ currentTarget: { scrollTop: 0 } });
+      }
     },
   };
 }
@@ -210,7 +228,7 @@ test("reading pauses new rows until top, while edits and removals still apply", 
 test("paused Telegram rows reuse the native new-posts toast and its scroll-to-top action", () => {
   const bridge = setup();
   const scroll = (scrollTop) => bridge.render().onScroll({ currentTarget: { scrollTop } });
-  const toast = bridge.mountTracker(() => scroll(0));
+  const toast = bridge.mountTracker(() => bridge.scrollToTop());
   assert.equal(toast().visible, false);
   const first = { key: "1:1", timestamp: 100 };
   const next = { key: "1:2", timestamp: 200 };
@@ -225,6 +243,57 @@ test("paused Telegram rows reuse the native new-posts toast and its scroll-to-to
   assert.equal(toast(true).visible, true);
   toast().onClick();
   assert.equal(bridge.render().data[0].message.key, next.key);
+  assert.equal(toast().visible, false);
+});
+
+test("pending rows surface without toast deadlock when all readable rows vanish and native list is empty", () => {
+  const bridge = setup();
+  const toast = bridge.mountTracker(() => bridge.scrollToTop());
+  toast();
+  const first = { key: "1:1", timestamp: 100 };
+  const next = { key: "2:1", timestamp: 200 };
+  const later = { key: "2:2", timestamp: 300 };
+  bridge.setMessages([first]);
+  bridge.render().onScroll({ currentTarget: { scrollTop: 300 } });
+  bridge.setMessages([first, next]);
+  assert.equal(bridge.render().data.length, 1);
+  assert.equal(toast().visible, true);
+
+  // 旧可读行全部被删除或因频道过滤消失且无原生推文时，自动解除暂停并显示新消息。
+  bridge.setMessages([next]);
+  let props = bridge.render();
+  assert.equal(props.data.length, 1);
+  assert.equal(props.data[0].message.key, next.key);
+  assert.equal(toast().visible, false);
+
+  // 状态已归一化为顶部，未再次滚动前的新消息及后续恢复的原生推文都不会重新激活旧暂停集合。
+  bridge.setMessages([next, later]);
+  props = bridge.render([native("t1", 150)]);
+  assert.equal(props.data.length, 3);
+  assert.equal(props.data[0].message.key, later.key);
+  assert.equal(toast().visible, false);
+});
+
+test("floating reset clears reading pause and scrolling tweets while floating does not hide messages on return", () => {
+  const bridge = setup();
+  const tweets = [native("t1", 150)];
+  const toast = bridge.mountTracker(() => bridge.scrollToTop());
+  toast();
+  const first = { key: "1:1", timestamp: 200 };
+  const second = { key: "1:2", timestamp: 300 };
+  bridge.setMessages([first]);
+  bridge.render(tweets).onScroll({ currentTarget: { scrollTop: 400 } });
+  bridge.render(tweets);
+
+  // 切换到悬浮模式会同步空数组，且悬浮期间继续滚动原生推文不应建立空暂停集合。
+  bridge.setMessages([]);
+  assert.equal(bridge.render(tweets).data, tweets);
+  assert.equal(toast().visible, false);
+  bridge.render(tweets).onScroll({ currentTarget: { scrollTop: 600 } });
+  bridge.render(tweets);
+
+  bridge.setMessages([first, second]);
+  assert.equal(bridge.render(tweets).data.length, 3);
   assert.equal(toast().visible, false);
 });
 

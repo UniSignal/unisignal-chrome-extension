@@ -83,11 +83,13 @@
         React.useLayoutEffect(() => {
           setInMonitor(Boolean(host.current?.closest(MONITOR_SELECTOR)));
         }, []);
-        React.useEffect(() => {
-          if (snapshot.length === 0) setReadingKeys(null);
-        }, [snapshot]);
+        const canKeepReading = Boolean(readingKeys) && snapshot.length > 0 &&
+          (nativeProps.data.length > 0 || snapshot.some((message) => readingKeys.has(message.key)));
+        React.useLayoutEffect(() => {
+          if (readingKeys && !canKeepReading) setReadingKeys(null);
+        }, [readingKeys, canKeepReading]);
         const onScroll = React.useCallback((event) => {
-          const reading = event.currentTarget.scrollTop > 0;
+          const reading = event.currentTarget.scrollTop > 0 && snapshot.length > 0;
           // 与原生推文一致：阅读中暂停新增，回到顶部再显示；编辑和删除仍立即生效。
           setReadingKeys((current) => reading
             ? current || new Set(snapshot.map((message) => message.key))
@@ -95,8 +97,8 @@
           nativeProps.onScroll?.(event);
         }, [snapshot, nativeProps.onScroll]);
         const activeMessages = React.useMemo(() => inMonitor
-          ? snapshot.filter((message) => !readingKeys || readingKeys.has(message.key))
-          : [], [snapshot, inMonitor, readingKeys]);
+          ? (canKeepReading ? snapshot.filter((message) => readingKeys.has(message.key)) : snapshot)
+          : [], [snapshot, inMonitor, canKeepReading, readingKeys]);
         const hasPending = inMonitor && activeMessages.length < snapshot.length;
         React.useLayoutEffect(() => {
           if (!setPending || !hasPending) return;
