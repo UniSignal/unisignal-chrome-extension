@@ -12,13 +12,14 @@
   let signature = "1:[]";
   let usePinnedTweets;
   let PendingContext;
+  let navigate = (path) => window.next.router.push(path);
 
   document.addEventListener("unisignal:navigate", () => {
     const path = document.documentElement.dataset.unisignalNavigate;
     delete document.documentElement.dataset.unisignalNavigate;
     if (!GMGN_TOKEN_PATH.test(path || "") || location.pathname === path) return;
 
-    window.next.router.push(path);
+    navigate(path);
   });
 
   document.addEventListener("unisignal:sync-messages", () => {
@@ -53,17 +54,15 @@
     const pinned = [];
     const items = [];
     nativeItems.forEach((item, index) => {
-      const target = isPinnedTweet?.(item.id, item.tw_type) ? pinned : items;
-      target.push({ item, index });
+      // 新版预处理行把推文放在 event 中，渲染和取 key 仍需传回原行。
+      const tweet = item.event ?? item;
+      const target = isPinnedTweet?.(tweet.id, tweet.tw_type) ? pinned : items;
+      target.push({ item, index, timestamp: Number(tweet.tw_timestamp) });
     });
     for (const message of telegramMessages) {
-      items.push({ message });
+      items.push({ message, timestamp: message.timestamp });
     }
-    items.sort((a, b) => {
-      const first = a.message?.timestamp ?? Number(a.item.tw_timestamp);
-      const second = b.message?.timestamp ?? Number(b.item.tw_timestamp);
-      return second - first;
-    });
+    items.sort((a, b) => b.timestamp - a.timestamp);
     return pinned.concat(items);
   }
 
@@ -174,15 +173,21 @@
     };
   }
 
-  function wrapChunk(chunk) {
-    for (const [id, factory] of Object.entries(chunk?.[1] || {})) {
+  function wrapModules(modules) {
+    for (const [id, factory] of Object.entries(modules)) {
       if (typeof factory !== "function" || wrappedFactories.has(factory)) continue;
       const source = String(factory);
+      const isRouterModule = source.includes(".acquireOverlayHistory(") && source.includes(".subscribeNavigation(");
       const isListModule = source.includes("gmgn-vlist-item") && source.includes("renderItem");
       const isPinModule = source.includes("pinnedTweets:") && source.includes("sortTweetsWithPinned:");
       const isTrackerModule = source.includes("XNewPostsToast") && source.includes("x_new_posts");
-      if (!isListModule && !isPinModule && !isTrackerModule) continue;
+      if (!isRouterModule && !isListModule && !isPinModule && !isTrackerModule) continue;
       const wrapped = function (module, exports, require) {
+        if (isRouterModule) {
+          factory.call(this, module, exports, require);
+          navigate = Object.values(module.exports).find((fn) => typeof fn === "function" && String(fn).includes(".navigate("));
+          return;
+        }
         let React;
         let trackerRuntime;
         const trackedRequire = new Proxy(require, {
@@ -210,32 +215,41 @@
         if (isListModule) installListRenderer(module.exports, React);
       };
       wrappedFactories.add(wrapped);
-      chunk[1][id] = wrapped;
+      modules[id] = wrapped;
     }
   }
 
   // document_start 注册；同时处理首批脚本和切换路由后懒加载的模块。
-  const chunks = window.webpackChunk_N_E = window.webpackChunk_N_E || [];
-  for (const chunk of chunks) wrapChunk(chunk);
-  let push = function (...entries) {
-    for (const chunk of entries) wrapChunk(chunk);
-    return Array.prototype.push.apply(this, entries);
-  };
-  Object.defineProperty(chunks, "push", {
-    configurable: true,
-    get: () => push,
-    set(nextPush) {
-      push = function (...entries) {
-        for (const chunk of entries) wrapChunk(chunk);
-        return nextPush.apply(this, entries);
-      };
-    },
-  });
+  function watchChunks(chunks) {
+    for (const chunk of chunks) wrapModules(chunk[1]);
+    const wrapPush = (nextPush) => function (...entries) {
+      for (const chunk of entries) wrapModules(chunk[1]);
+      return nextPush.apply(this, entries);
+    };
+    let push = wrapPush(chunks.push);
+    Object.defineProperty(chunks, "push", {
+      configurable: true,
+      get: () => push,
+      set(nextPush) {
+        push = wrapPush(nextPush);
+      },
+    });
+  }
+
+  watchChunks(window.webpackChunk_N_E ??= []);
+  const rspack = window.rspackChunkgmgn_web ??= [];
+  watchChunks(rspack);
+  // Rspack 把原生路由和置顶模块内联在入口中，它们不会经过异步 chunk 队列。
+  rspack.push([["unisignal"], {}, (require) => wrapModules(require.m)]);
 
   function addEmptyListStyle() {
     const style = document.createElement("style");
     // GMGN 的空状态在列表外；只在该列表实际包含 Telegram 行时解除遮挡。
     style.textContent = `
+      [data-testid="x-tracker-root"] .h-full:has(+ .flex-1 > .absolute.inset-0 > [data-unisignal-mixed-active]) {
+        height: auto;
+        padding-block: 8px;
+      }
       .absolute.inset-0:has(> [data-unisignal-mixed-active]) {
         opacity: 1 !important;
         pointer-events: auto !important;

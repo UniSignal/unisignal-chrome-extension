@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "../gmgn-bridge.js"), "utf8");
 
-function setup(inMonitor = true, pinState) {
+function setup(inMonitor = true, pinState, useRspack = false) {
   const handlers = new Map();
   const dataset = {};
   const subscribers = new Set();
@@ -61,9 +61,22 @@ function setup(inMonitor = true, pinState) {
     window: {},
   });
   vm.runInContext(source, context);
-  const chunks = context.window.webpackChunk_N_E;
+  const chunks = useRspack ? context.window.rspackChunkgmgn_web : context.window.webpackChunk_N_E;
   const modules = {};
   const require = (id) => id === "pins" ? pinState : React;
+  if (useRspack) {
+    modules.router = function (module, exports, require) {
+      const router = require("router");
+      exports.listen = (fn) => router.subscribeNavigation(fn);
+      exports.overlay = (opts) => router.acquireOverlayHistory(opts);
+      exports.go = (path) => router.navigate(path);
+    };
+    for (const chunk of chunks) chunk[2]?.({ m: modules });
+    const router = { exports: {} };
+    modules.router(router, router.exports, () => ({
+      navigate(path) { context.location.pathname = path; },
+    }));
+  }
   const register = (chunk) => Object.assign(modules, chunk[1]);
   // 模拟 webpack 先排队、随后替换 push 接管后续懒加载。
   chunks.push([[], { untouched: function () {} }]);
@@ -100,12 +113,17 @@ function setup(inMonitor = true, pinState) {
   }
   const nativeProps = {
     data: [],
-    itemKey: (item) => `${item.id}_${item.tw_type}_${item.tw_timestamp}`,
+    itemKey: (item) => item.itemKey ?? `${item.id}_${item.tw_type}_${item.tw_timestamp}`,
     renderItem: (item, index) => ({ item, index }),
   };
   return {
     subscribers,
     chunks,
+    navigate(path) {
+      dataset.unisignalNavigate = path;
+      handlers.get("unisignal:navigate")();
+      return context.location.pathname;
+    },
     mountTracker(onClick) {
       const jsx = (type, props, key) => ({ type, props, key });
       const runtime = Object.freeze({ jsx, jsxs: jsx });
@@ -162,6 +180,23 @@ function setup(inMonitor = true, pinState) {
 }
 
 const native = (id, timestamp) => ({ id, tw_timestamp: String(timestamp), tw_type: "tweet" });
+
+test("Rspack entry routing and lazy tracker preserve prepared tweets and pinned order", () => {
+  const bridge = setup(true, { ids: new Set(["pin"]) }, true);
+  const path = "/bsc/token/0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c";
+  assert.equal(bridge.navigate("/bsc/token/invalid"), "/");
+  assert.equal(bridge.navigate(path), path);
+  const items = ["pin", "new", "old"].map((id, index) => ({
+    itemKey: id, event: native(id, [50, 300, 100][index]), videoTargets: [],
+  }));
+  bridge.setMessages([{ key: "1:2", timestamp: 200 }]);
+  const props = bridge.render(items);
+  assert.equal(props.data[0].item, items[0]);
+  assert.equal(props.data[1].item, items[1]);
+  assert.equal(props.data[2].message.key, "1:2");
+  assert.equal(props.itemKey(props.data[3]), "old");
+  assert.equal(props.renderItem(props.data[3]).item, items[2]);
+});
 
 test("merged list sorts by time while preserving native objects, keys and render indexes", () => {
   const bridge = setup();
